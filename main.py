@@ -77,6 +77,38 @@ def remove_file(path: str):
     except Exception:
         pass
 
+def find_downloaded_mp3(ydl, info) -> str:
+    """Helper to locate the converted MP3 file from yt_dlp info dictionary."""
+    if info is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Failed to extract video information. The video may be private or unavailable."
+        )
+
+    file_path = None
+    # Check requested_downloads first for the converted file path
+    if 'requested_downloads' in info and info['requested_downloads']:
+        for download in info['requested_downloads']:
+            fp = download.get('filepath')
+            if fp and os.path.exists(fp):
+                file_path = fp
+                break
+
+    # Fallback to pre-postprocessor filename with .mp3 extension
+    if not file_path or not os.path.exists(file_path):
+        base_filepath = ydl.prepare_filename(info)
+        mp3_filepath = os.path.splitext(base_filepath)[0] + ".mp3"
+        if os.path.exists(mp3_filepath):
+            file_path = mp3_filepath
+
+    if not file_path or not os.path.exists(file_path):
+        raise HTTPException(
+            status_code=400,
+            detail="Downloaded MP3 file was not found on server."
+        )
+
+    return file_path
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint to verify server is running."""
@@ -91,7 +123,7 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
     ydl_opts = {
-        'format': 'bestaudio/best',
+        'format': 'bestaudio*/ba/best',
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
@@ -109,40 +141,29 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
     if cookie_path and os.path.exists(cookie_path) and os.path.getsize(cookie_path) > 0:
         ydl_opts['cookiefile'] = cookie_path
 
+    file_path = None
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
-            if info is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Failed to extract video information. The video may be private or unavailable."
-                )
-
-            file_path = None
-            # Check requested_downloads first for the converted file path
-            if 'requested_downloads' in info and info['requested_downloads']:
-                for download in info['requested_downloads']:
-                    fp = download.get('filepath')
-                    if fp and os.path.exists(fp):
-                        file_path = fp
-                        break
-
-            # Fallback to pre-postprocessor filename with .mp3 extension
-            if not file_path or not os.path.exists(file_path):
-                base_filepath = ydl.prepare_filename(info)
-                mp3_filepath = os.path.splitext(base_filepath)[0] + ".mp3"
-                if os.path.exists(mp3_filepath):
-                    file_path = mp3_filepath
-
-            if not file_path or not os.path.exists(file_path):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Downloaded MP3 file was not found on server."
-                )
+            file_path = find_downloaded_mp3(ydl, info)
 
     except yt_dlp.utils.DownloadError as e:
-        msg = str(e).replace("ERROR:", "").replace("[youtube]", "").strip()
-        raise HTTPException(status_code=400, detail=f"Download failed: {msg}")
+        err_msg = str(e)
+        # Fallback retry with format 'best' if format selection error occurs
+        if "format" in err_msg.lower() or "requested format" in err_msg.lower():
+            print("Format selection failed, retrying with fallback format 'best'...")
+            ydl_opts['format'] = 'best'
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    file_path = find_downloaded_mp3(ydl, info)
+            except Exception as retry_err:
+                clean_msg = str(retry_err).replace("ERROR:", "").replace("[youtube]", "").strip()
+                raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
+        else:
+            clean_msg = err_msg.replace("ERROR:", "").replace("[youtube]", "").strip()
+            raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
+
     except yt_dlp.utils.ExtractorError as e:
         msg = str(e).replace("ERROR:", "").replace("[youtube]", "").strip()
         raise HTTPException(status_code=400, detail=f"Extraction failed: {msg}")
