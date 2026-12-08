@@ -1,9 +1,13 @@
 import os
 import shutil
+import logging
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import yt_dlp
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("yt_downloader")
 
 app = FastAPI(title="YouTube Audio Downloader")
 
@@ -42,17 +46,17 @@ def setup_cookies() -> str | None:
                 if full_path not in possible_paths and (filename.endswith(".txt") or "cookie" in filename.lower()):
                     possible_paths.append(full_path)
         except Exception as e:
-            print(f"Warning: Failed to scan /etc/secrets directory: {e}")
+            logger.warning(f"Failed to scan /etc/secrets directory: {e}")
 
     for source_path in possible_paths:
         if source_path and os.path.isfile(source_path) and os.path.getsize(source_path) > 0:
             try:
                 os.makedirs(os.path.dirname(TARGET_COOKIE_FILE), exist_ok=True)
                 shutil.copyfile(source_path, TARGET_COOKIE_FILE)
-                print(f"Successfully copied cookies from {source_path} to {TARGET_COOKIE_FILE}")
+                logger.info(f"Successfully copied cookies from {source_path} to {TARGET_COOKIE_FILE}")
                 return TARGET_COOKIE_FILE
             except Exception as e:
-                print(f"Warning: Failed to copy cookie file from {source_path}: {e}")
+                logger.warning(f"Failed to copy cookie file from {source_path}: {e}")
 
     cookies_content = os.environ.get("YOUTUBE_COOKIES")
     if cookies_content and cookies_content.strip():
@@ -62,7 +66,7 @@ def setup_cookies() -> str | None:
                 f.write(cookies_content.strip())
             return TARGET_COOKIE_FILE
         except Exception as e:
-            print(f"Warning: Failed to write YOUTUBE_COOKIES string to file: {e}")
+            logger.warning(f"Failed to write YOUTUBE_COOKIES string to file: {e}")
 
     if os.path.isfile(TARGET_COOKIE_FILE) and os.path.getsize(TARGET_COOKIE_FILE) > 0:
         return TARGET_COOKIE_FILE
@@ -123,7 +127,7 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
     ydl_opts = {
-        'format': 'bestaudio*/ba/best',
+        'format': 'bestaudio/best',
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
@@ -149,15 +153,18 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
 
     except yt_dlp.utils.DownloadError as e:
         err_msg = str(e)
+        logger.error(f"Primary yt-dlp download attempt failed for {url}: {err_msg}")
+
         # Fallback retry with format 'best' if format selection error occurs
         if "format" in err_msg.lower() or "requested format" in err_msg.lower():
-            print("Format selection failed, retrying with fallback format 'best'...")
+            logger.info("Format selection error detected. Retrying once with fallback format 'best'...")
             ydl_opts['format'] = 'best'
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(url, download=True)
                     file_path = find_downloaded_mp3(ydl, info)
             except Exception as retry_err:
+                logger.error(f"Fallback yt-dlp download retry failed for {url}: {retry_err}")
                 clean_msg = str(retry_err).replace("ERROR:", "").replace("[youtube]", "").strip()
                 raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
         else:
@@ -165,11 +172,13 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
             raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
 
     except yt_dlp.utils.ExtractorError as e:
+        logger.error(f"yt-dlp ExtractorError for {url}: {e}")
         msg = str(e).replace("ERROR:", "").replace("[youtube]", "").strip()
         raise HTTPException(status_code=400, detail=f"Extraction failed: {msg}")
     except HTTPException:
         raise
     except Exception as e:
+        logger.error(f"Unexpected error downloading {url}: {e}")
         raise HTTPException(status_code=400, detail=f"An error occurred while downloading: {str(e)}")
 
     filename = os.path.basename(file_path)
