@@ -118,6 +118,7 @@ def log_available_formats(url: str, cookie_path: str | None = None):
     dry_opts = {
         'quiet': True,
         'no_warnings': False,
+        'remote_components': ['ejs:github'],
     }
     if cookie_path and os.path.exists(cookie_path) and os.path.getsize(cookie_path) > 0:
         dry_opts['cookiefile'] = cookie_path
@@ -166,6 +167,7 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
         'noplaylist': True,
         'quiet': True,
         'no_warnings': True,
+        'remote_components': ['ejs:github'],
     }
 
     # Attach cookiefile if cookie file exists or was created
@@ -183,12 +185,9 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
         err_msg = str(e)
         logger.error(f"Primary yt-dlp download attempt failed for {url}: {err_msg}")
 
-        # Execute diagnostic dry format check and retry with fallback format 'best'
+        # Fallback retry with format 'best' if format selection error occurs
         if "format" in err_msg.lower() or "requested format" in err_msg.lower():
-            logger.info("Format error detected. Executing diagnostic dry run to log available formats...")
-            log_available_formats(url, cookie_path)
-
-            logger.info("Retrying once with fallback format 'best'...")
+            logger.info("Format selection error detected. Retrying once with fallback format 'best'...")
             ydl_opts['format'] = 'best'
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:

@@ -2,12 +2,16 @@ FROM python:3.11-slim
 
 # System environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    DENO_INSTALL="/usr/local"
 
-# Install system dependencies (ffmpeg and ca-certificates required for yt-dlp)
+# Install system dependencies (ffmpeg, ca-certificates, nodejs, curl, unzip for yt-dlp JS solver)
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg ca-certificates && \
+    apt-get install -y --no-install-recommends ffmpeg ca-certificates nodejs curl unzip && \
     rm -rf /var/lib/apt/lists/*
+
+# Install Deno JS runtime for yt-dlp EJS challenge solver
+RUN curl -fsSL https://deno.land/install.sh | sh
 
 WORKDIR /app
 
