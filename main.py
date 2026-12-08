@@ -1,4 +1,5 @@
 import os
+import shutil
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -7,25 +8,50 @@ import yt_dlp
 app = FastAPI(title="YouTube Audio Downloader")
 
 DOWNLOAD_DIR = "./downloads"
-COOKIE_FILE_PATH = "/tmp/cookies.txt"
+TARGET_COOKIE_FILE = "/tmp/cookies.txt"
 
 class DownloadRequest(BaseModel):
     url: str
 
 def setup_cookies() -> str | None:
-    """Writes YOUTUBE_COOKIES environment variable content to /tmp/cookies.txt if present."""
+    """
+    Looks for YouTube cookies from:
+    1. /etc/secrets/cookies.txt (Render Secret File)
+    2. COOKIES_FILE environment variable path
+    3. ./cookies.txt
+    4. YOUTUBE_COOKIES environment variable string content
+
+    Copies or writes valid non-empty cookies to writable /tmp/cookies.txt and returns path.
+    """
+    env_cookie_path = os.environ.get("COOKIES_FILE")
+    possible_paths = [
+        "/etc/secrets/cookies.txt",
+        env_cookie_path,
+        "./cookies.txt",
+    ]
+
+    for source_path in possible_paths:
+        if source_path and os.path.isfile(source_path) and os.path.getsize(source_path) > 0:
+            try:
+                os.makedirs(os.path.dirname(TARGET_COOKIE_FILE), exist_ok=True)
+                shutil.copyfile(source_path, TARGET_COOKIE_FILE)
+                return TARGET_COOKIE_FILE
+            except Exception as e:
+                print(f"Warning: Failed to copy cookie file from {source_path}: {e}")
+
     cookies_content = os.environ.get("YOUTUBE_COOKIES")
     if cookies_content and cookies_content.strip():
         try:
-            os.makedirs(os.path.dirname(COOKIE_FILE_PATH), exist_ok=True)
-            with open(COOKIE_FILE_PATH, "w", encoding="utf-8") as f:
+            os.makedirs(os.path.dirname(TARGET_COOKIE_FILE), exist_ok=True)
+            with open(TARGET_COOKIE_FILE, "w", encoding="utf-8") as f:
                 f.write(cookies_content.strip())
-            return COOKIE_FILE_PATH
+            return TARGET_COOKIE_FILE
         except Exception as e:
-            print(f"Warning: Failed to write cookie file: {e}")
-            return None
-    elif os.path.exists(COOKIE_FILE_PATH):
-        return COOKIE_FILE_PATH
+            print(f"Warning: Failed to write YOUTUBE_COOKIES string to file: {e}")
+
+    if os.path.isfile(TARGET_COOKIE_FILE) and os.path.getsize(TARGET_COOKIE_FILE) > 0:
+        return TARGET_COOKIE_FILE
+
     return None
 
 def remove_file(path: str):
@@ -63,9 +89,9 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
         'no_warnings': True,
     }
 
-    # Attach cookiefile if YOUTUBE_COOKIES environment variable or cookie file exists
+    # Attach cookiefile if cookie file exists or was created
     cookie_path = setup_cookies()
-    if cookie_path and os.path.exists(cookie_path):
+    if cookie_path and os.path.exists(cookie_path) and os.path.getsize(cookie_path) > 0:
         ydl_opts['cookiefile'] = cookie_path
 
     try:
