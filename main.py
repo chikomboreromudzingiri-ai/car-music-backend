@@ -16,25 +16,40 @@ class DownloadRequest(BaseModel):
 def setup_cookies() -> str | None:
     """
     Looks for YouTube cookies from:
-    1. /etc/secrets/cookies.txt (Render Secret File)
-    2. COOKIES_FILE environment variable path
-    3. ./cookies.txt
-    4. YOUTUBE_COOKIES environment variable string content
+    1. /etc/secrets/www.youtube.com_cookies.txt (Render Secret File with domain name)
+    2. /etc/secrets/cookies.txt (Render Secret File default)
+    3. Any *.txt file in /etc/secrets/
+    4. COOKIES_FILE environment variable path
+    5. ./www.youtube.com_cookies.txt or ./cookies.txt
+    6. YOUTUBE_COOKIES environment variable string content
 
     Copies or writes valid non-empty cookies to writable /tmp/cookies.txt and returns path.
     """
     env_cookie_path = os.environ.get("COOKIES_FILE")
     possible_paths = [
+        "/etc/secrets/www.youtube.com_cookies.txt",
         "/etc/secrets/cookies.txt",
         env_cookie_path,
+        "./www.youtube.com_cookies.txt",
         "./cookies.txt",
     ]
+
+    # Automatically check any txt or cookie file inside Render secrets directory
+    if os.path.isdir("/etc/secrets"):
+        try:
+            for filename in os.listdir("/etc/secrets"):
+                full_path = os.path.join("/etc/secrets", filename)
+                if full_path not in possible_paths and (filename.endswith(".txt") or "cookie" in filename.lower()):
+                    possible_paths.append(full_path)
+        except Exception as e:
+            print(f"Warning: Failed to scan /etc/secrets directory: {e}")
 
     for source_path in possible_paths:
         if source_path and os.path.isfile(source_path) and os.path.getsize(source_path) > 0:
             try:
                 os.makedirs(os.path.dirname(TARGET_COOKIE_FILE), exist_ok=True)
                 shutil.copyfile(source_path, TARGET_COOKIE_FILE)
+                print(f"Successfully copied cookies from {source_path} to {TARGET_COOKIE_FILE}")
                 return TARGET_COOKIE_FILE
             except Exception as e:
                 print(f"Warning: Failed to copy cookie file from {source_path}: {e}")
