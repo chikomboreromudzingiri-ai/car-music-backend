@@ -156,7 +156,7 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
     ydl_opts = {
-        'format': 'bestaudio/best',
+        'format': 'bestaudio[ext=m4a]/bestaudio/best',
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
@@ -165,6 +165,10 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
         'outtmpl': os.path.join(DOWNLOAD_DIR, '%(title)s.%(ext)s'),
         'restrictfilenames': True,
         'noplaylist': True,
+        'writethumbnails': False,
+        'writesubtitles': False,
+        'writeannotations': False,
+        'writeinfojson': False,
         'quiet': True,
         'no_warnings': True,
         'remote_components': ['ejs:github'],
@@ -183,20 +187,35 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
 
     except yt_dlp.utils.DownloadError as e:
         err_msg = str(e)
-        logger.error(f"Primary yt-dlp download attempt failed for {url}: {err_msg}")
+        logger.warning(f"Primary yt-dlp download attempt failed for {url}: {err_msg}")
 
-        # Fallback retry with format 'best' if format selection error occurs
-        if "format" in err_msg.lower() or "requested format" in err_msg.lower():
-            logger.info("Format selection error detected. Retrying once with fallback format 'best'...")
-            ydl_opts['format'] = 'best'
+        # Check for format error or bot/cookie authentication error
+        is_format_error = "format" in err_msg.lower() or "requested format" in err_msg.lower()
+        is_bot_error = "sign in" in err_msg.lower() or "bot" in err_msg.lower() or "confirm" in err_msg.lower()
+
+        if is_format_error or is_bot_error or 'cookiefile' in ydl_opts:
+            logger.info("Executing fallback retry attempt without cookiefile restriction and with broader format selection...")
+            log_available_formats(url, cookie_path=None)
+
+            fallback_opts = ydl_opts.copy()
+            fallback_opts.pop('cookiefile', None)
+            fallback_opts['format'] = 'bestaudio/best'
+
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                     info = ydl.extract_info(url, download=True)
                     file_path = find_downloaded_mp3(ydl, info)
-            except Exception as retry_err:
-                logger.error(f"Fallback yt-dlp download retry failed for {url}: {retry_err}")
-                clean_msg = str(retry_err).replace("ERROR:", "").replace("[youtube]", "").strip()
-                raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
+            except Exception as retry_err1:
+                logger.warning(f"Fallback attempt 1 failed ({retry_err1}), attempting final fallback with format 'best'...")
+                fallback_opts['format'] = 'best'
+                try:
+                    with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                        info = ydl.extract_info(url, download=True)
+                        file_path = find_downloaded_mp3(ydl, info)
+                except Exception as final_err:
+                    logger.error(f"Final fallback yt-dlp download retry failed for {url}: {final_err}")
+                    clean_msg = str(final_err).replace("ERROR:", "").replace("[youtube]", "").strip()
+                    raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
         else:
             clean_msg = err_msg.replace("ERROR:", "").replace("[youtube]", "").strip()
             raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
