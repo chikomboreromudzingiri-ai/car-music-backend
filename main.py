@@ -113,6 +113,34 @@ def find_downloaded_mp3(ydl, info) -> str:
 
     return file_path
 
+def log_available_formats(url: str, cookie_path: str | None = None):
+    """Performs a dry run format extraction to log all available YouTube formats in server logs."""
+    dry_opts = {
+        'quiet': True,
+        'no_warnings': False,
+    }
+    if cookie_path and os.path.exists(cookie_path) and os.path.getsize(cookie_path) > 0:
+        dry_opts['cookiefile'] = cookie_path
+
+    try:
+        with yt_dlp.YoutubeDL(dry_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if info and 'formats' in info:
+                fmt_summary = []
+                for f in info['formats']:
+                    f_id = f.get('format_id', '?')
+                    ext = f.get('ext', '?')
+                    vcodec = f.get('vcodec', 'none')
+                    acodec = f.get('acodec', 'none')
+                    note = f.get('format_note', '')
+                    fmt_summary.append(f"[{f_id}] ext={ext} acodec={acodec} vcodec={vcodec} ({note})")
+
+                logger.info(f"Available formats for {url} ({len(info['formats'])} total):\n" + "\n".join(fmt_summary[:25]))
+            else:
+                logger.warning(f"Dry run extraction for {url} returned no format list.")
+    except Exception as dry_e:
+        logger.error(f"Dry run format check failed for {url}: {dry_e}")
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint to verify server is running."""
@@ -155,9 +183,12 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
         err_msg = str(e)
         logger.error(f"Primary yt-dlp download attempt failed for {url}: {err_msg}")
 
-        # Fallback retry with format 'best' if format selection error occurs
+        # Execute diagnostic dry format check and retry with fallback format 'best'
         if "format" in err_msg.lower() or "requested format" in err_msg.lower():
-            logger.info("Format selection error detected. Retrying once with fallback format 'best'...")
+            logger.info("Format error detected. Executing diagnostic dry run to log available formats...")
+            log_available_formats(url, cookie_path)
+
+            logger.info("Retrying once with fallback format 'best'...")
             ydl_opts['format'] = 'best'
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
