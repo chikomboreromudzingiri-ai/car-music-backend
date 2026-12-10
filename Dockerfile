@@ -15,9 +15,9 @@ RUN curl -fsSL https://deno.land/install.sh | sh
 
 WORKDIR /app
 
-# Copy requirements and install dependencies
+# Copy requirements and upgrade dependencies to latest versions
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade -r requirements.txt
 
 # Copy application files and create downloads directory
 COPY main.py .

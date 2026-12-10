@@ -1,6 +1,7 @@
 import os
 import shutil
 import logging
+import asyncio
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -142,26 +143,18 @@ def log_available_formats(url: str, cookie_path: str | None = None):
     except Exception as dry_e:
         logger.error(f"Dry run format check failed for {url}: {dry_e}")
 
-@app.get("/health")
-async def health_check():
-    """Health check endpoint to verify server is running."""
-    return {"status": "ok"}
-
-@app.post("/download")
-async def download_audio(request: DownloadRequest, background_tasks: BackgroundTasks):
-    url = request.url.strip()
-    if not url:
-        raise HTTPException(status_code=400, detail="URL cannot be empty")
-
-    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-
+def process_download_sync(url: str) -> str:
+    """Executes yt-dlp download and FFmpeg audio conversion in a background thread pool."""
     ydl_opts = {
-        'format': 'bestaudio[ext=m4a]/bestaudio/best',
+        'format': 'bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio/best',
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
-            'preferredquality': '192',
+            'preferredquality': '128',
         }],
+        'postprocessor_args': {
+            'FFmpegExtractAudio': ['-q:a', '5', '-b:a', '128k']
+        },
         'outtmpl': os.path.join(DOWNLOAD_DIR, '%(title)s.%(ext)s'),
         'restrictfilenames': True,
         'noplaylist': True,
@@ -169,6 +162,8 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
         'writesubtitles': False,
         'writeannotations': False,
         'writeinfojson': False,
+        'sleep_interval': 2,
+        'max_sleep_interval': 5,
         'quiet': True,
         'no_warnings': True,
         'remote_components': ['ejs:github'],
@@ -179,11 +174,10 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
     if cookie_path and os.path.exists(cookie_path) and os.path.getsize(cookie_path) > 0:
         ydl_opts['cookiefile'] = cookie_path
 
-    file_path = None
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
-            file_path = find_downloaded_mp3(ydl, info)
+            return find_downloaded_mp3(ydl, info)
 
     except yt_dlp.utils.DownloadError as e:
         err_msg = str(e)
@@ -204,18 +198,21 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
             try:
                 with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                     info = ydl.extract_info(url, download=True)
-                    file_path = find_downloaded_mp3(ydl, info)
+                    return find_downloaded_mp3(ydl, info)
             except Exception as retry_err1:
                 logger.warning(f"Fallback attempt 1 failed ({retry_err1}), attempting final fallback with format 'best'...")
                 fallback_opts['format'] = 'best'
                 try:
                     with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                         info = ydl.extract_info(url, download=True)
-                        file_path = find_downloaded_mp3(ydl, info)
+                        return find_downloaded_mp3(ydl, info)
                 except Exception as final_err:
                     logger.error(f"Final fallback yt-dlp download retry failed for {url}: {final_err}")
                     clean_msg = str(final_err).replace("ERROR:", "").replace("[youtube]", "").strip()
-                    raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Download failed: {clean_msg}. YouTube cookies may need to be refreshed."
+                    )
         else:
             clean_msg = err_msg.replace("ERROR:", "").replace("[youtube]", "").strip()
             raise HTTPException(status_code=400, detail=f"Download failed: {clean_msg}")
@@ -229,6 +226,21 @@ async def download_audio(request: DownloadRequest, background_tasks: BackgroundT
     except Exception as e:
         logger.error(f"Unexpected error downloading {url}: {e}")
         raise HTTPException(status_code=400, detail=f"An error occurred while downloading: {str(e)}")
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint to verify server is running."""
+    return {"status": "ok"}
+
+@app.post("/download")
+async def download_audio(request: DownloadRequest, background_tasks: BackgroundTasks):
+    url = request.url.strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="URL cannot be empty")
+
+    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+
+    file_path = await asyncio.to_thread(process_download_sync, url)
 
     filename = os.path.basename(file_path)
     background_tasks.add_task(remove_file, file_path)
